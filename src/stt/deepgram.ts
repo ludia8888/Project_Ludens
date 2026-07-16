@@ -88,6 +88,10 @@ export async function startStt(
     if (msg.type !== "Results") return;
     const alt = msg.channel?.alternatives?.[0];
     if (!alt) return;
+    // 진단용: 빈 결과 포함 모든 인식 결과를 콘솔에 남긴다
+    console.debug(
+      `[deepgram] final=${msg.is_final} speech_final=${msg.speech_final} "${alt.transcript ?? ""}"`,
+    );
 
     if (msg.is_final) {
       const words: Word[] = (alt.words ?? []).map((w: any) => ({

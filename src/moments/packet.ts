@@ -82,6 +82,28 @@ export function buildMomentPacket(
     }),
     strokes: newStrokes.map((stroke) => {
       const [x0, y0, x1, y1] = bbox(stroke.points);
+      // 이 스트로크를 그리는 동안(±0.15s 여유) 발화된 단어 — 제스처/내용 구분 근거
+      const during = words
+        .filter(
+          (word) =>
+            Math.min(word.t1, stroke.t1) - Math.max(word.t0, stroke.t0) > -0.15,
+        )
+        .map((word) => word.w);
+      // 이 스트로크와 bbox가 겹치는 다른 스트로크 — 표식이 어떤 객체 위에 그려졌는지
+      const margin = 12; // 논리 px
+      const over = store
+        .all()
+        .filter((other) => {
+          if (other.id === stroke.id) return false;
+          const [ox0, oy0, ox1, oy1] = bbox(other.points);
+          return (
+            x0 - margin < ox1 &&
+            x1 + margin > ox0 &&
+            y0 - margin < oy1 &&
+            y1 + margin > oy0
+          );
+        })
+        .map((other) => other.id);
       return {
         id: stroke.id,
         t0: round2(stroke.t0),
@@ -97,6 +119,8 @@ export function buildMomentPacket(
         ),
         // 이전 모먼트에서 시작되어 이어진 스트로크 표시
         ...(stroke.t0 < sinceT ? { continued: true } : {}),
+        ...(during.length > 0 ? { during } : {}),
+        ...(over.length > 0 ? { over } : {}),
       };
     }),
     previous: previous
