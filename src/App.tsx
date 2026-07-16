@@ -7,6 +7,8 @@ import { buildMomentPacket } from "./moments/packet";
 import { startMic, type MicSession } from "./audio/mic";
 import { startStt, type SttSession } from "./stt/deepgram";
 import { startClock, stopClock, now } from "./lib/clock";
+import { postSSE, parseUpToKey } from "./lib/stream";
+import { executeActions } from "./actions/executor";
 import type { Grade, Interpretation, Moment, Word } from "./lib/types";
 
 interface Health {
@@ -18,8 +20,6 @@ interface Health {
   deepgram: boolean;
   sttLanguage: string;
 }
-
-let momentSeq = 1;
 
 export default function App() {
   const storeRef = useRef(new InkStore());
@@ -34,8 +34,17 @@ export default function App() {
   const sentStrokeIdsRef = useRef(new Set<number>());
   // STT 잔여 flush 등 비동기 콜백에서 stale state 대신 참조할 실행 플래그
   const runningRef = useRef(false);
+  // 액션 undo 스택 — 역연산 방식: 해당 액션만 되돌리고 이후 그린 잉크는 보존
+  const undoStackRef = useRef<{ momentId: number; undoAll: () => void }[]>([]);
+  // 액션 실행 직렬화 큐 (연달아 도착한 모먼트의 애니메이션 동시 실행 방지)
+  const actionChainRef = useRef<Promise<void>>(Promise.resolve());
+  // 세션 세대 토큰 — 세션 재시작 후 도착하는 stale 비동기 결과 무시용
+  const sessionGenRef = useRef(0);
+  // 모먼트 id 시퀀스 (세션마다 리셋 — 모듈 전역이면 HMR/재시작 시 key 충돌)
+  const momentSeqRef = useRef(1);
 
   const [running, setRunning] = useState(false);
+  const [undoCount, setUndoCount] = useState(0);
   const [health, setHealth] = useState<Health | null>(null);
   const [sttStatus, setSttStatus] = useState<string>("대기");
   const [interim, setInterim] = useState("");
@@ -82,6 +91,11 @@ export default function App() {
     lastMomentEndRef.current = 0;
     interpretationsRef.current = [];
     sentStrokeIdsRef.current = new Set();
+    undoStackRef.current = [];
+    actionChainRef.current = Promise.resolve();
+    sessionGenRef.current += 1;
+    momentSeqRef.current = 1;
+    setUndoCount(0);
     setMoments([]);
     setMarkers([]);
     setNotice("");
@@ -218,7 +232,7 @@ export default function App() {
     }
 
     const moment: Moment = {
-      id: momentSeq++,
+      id: momentSeqRef.current++,
       t0: sinceT,
       t1,
       words,
@@ -237,45 +251,125 @@ export default function App() {
     });
 
     try {
-      const res = await fetch("/api/interpret", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          image: packet.imageBase64,
-          alignment: packet.alignment,
-        }),
-      });
-      const data = (await res.json()) as {
+      // SSE 스트리밍 소비: 스키마 필드 순서 덕분에
+      //  - "confidence" 키 등장 → intent 완성 → 즉시 표시
+      //  - "deixis" 키 등장 → confidence/question/actions 완성 → 게이트 판정 후 즉시 실행
+      //  - detail은 아직 생성 중이어도 액션은 이미 움직인다
+      let streamBuf = "";
+      let intentShown = false;
+      let earlyGateDone = false;
+      let done: {
         interpretation?: Interpretation;
         usage?: Moment["usage"];
         mock?: boolean;
-        error?: string;
+      } | null = null;
+      let streamError: string | null = null;
+
+      const gate = (interp: Interpretation): "executing" | "awaiting" => {
+        const autoRun =
+          interp.confidence >= 0.75 && !(interp.question ?? "").trim();
+        return autoRun ? "executing" : "awaiting";
       };
-      if (!res.ok || !data.interpretation) {
-        throw new Error(data.error ?? `해석 요청 실패 (${res.status})`);
+
+      await postSSE(
+        "/api/interpret",
+        { image: packet.imageBase64, alignment: packet.alignment },
+        (event, data) => {
+          if (event === "delta") {
+            streamBuf += data.text as string;
+            if (!intentShown) {
+              const p = parseUpToKey(streamBuf, "confidence") as {
+                intent?: string;
+              } | null;
+              if (p?.intent) {
+                intentShown = true;
+                setMoments((prev) =>
+                  prev.map((m) =>
+                    m.id === moment.id ? { ...m, liveIntent: p.intent } : m,
+                  ),
+                );
+              }
+            }
+            if (!earlyGateDone) {
+              const p = parseUpToKey(streamBuf, "deixis") as
+                (Partial<Interpretation> & { actions?: unknown[] }) | null;
+              if (p && Array.isArray(p.actions)) {
+                earlyGateDone = true;
+                if (p.actions.length > 0) {
+                  // 확인 버튼이 최종 응답 전에도 동작하도록 부분 해석을 임시 저장
+                  const partial: Interpretation = {
+                    intent: p.intent ?? "",
+                    confidence: p.confidence ?? 0,
+                    question: p.question ?? null,
+                    actions: p.actions as Interpretation["actions"],
+                    deixis: [],
+                    handwriting: [],
+                    drawing: null,
+                    detail: "",
+                  };
+                  const state = gate(partial);
+                  setMoments((prev) =>
+                    prev.map((m) =>
+                      m.id === moment.id
+                        ? { ...m, interpretation: partial, actionState: state }
+                        : m,
+                    ),
+                  );
+                  if (state === "executing") {
+                    runActions(moment.id, partial, packet.exportScale);
+                  }
+                }
+              }
+            }
+          } else if (event === "done") {
+            done = data;
+          } else if (event === "error") {
+            streamError = (data.error as string) ?? "해석 스트림 오류";
+          }
+        },
+      );
+
+      if (streamError && !done) throw new Error(streamError);
+      const finalData = done as {
+        interpretation?: Interpretation;
+        usage?: Moment["usage"];
+        mock?: boolean;
+      } | null;
+      if (!finalData?.interpretation) {
+        throw new Error(streamError ?? "해석 응답이 비어 있습니다");
       }
-      interpretationsRef.current.push(data.interpretation);
+      const interp = finalData.interpretation;
+      interpretationsRef.current.push(interp);
       recorderRef.current.add({
         type: "interpretation",
         t: now(),
         momentId: moment.id,
-        interpretation: data.interpretation,
-        usage: data.usage,
-        mock: data.mock,
+        interpretation: interp,
+        usage: finalData.usage,
+        mock: finalData.mock,
       });
+      const hasActions = interp.actions && interp.actions.length > 0;
       setMoments((prev) =>
         prev.map((m) =>
           m.id === moment.id
             ? {
                 ...m,
                 pending: false,
-                interpretation: data.interpretation,
-                usage: data.usage,
-                mock: data.mock,
+                liveIntent: undefined,
+                interpretation: interp,
+                usage: finalData.usage,
+                mock: finalData.mock,
+                // 조기 게이트가 이미 상태를 정했다면 유지
+                actionState:
+                  m.actionState ?? (hasActions ? gate(interp) : undefined),
               }
             : m,
         ),
       );
+      // 조기 실행이 안 된 경우(스트림 순서가 예상과 달랐던 경우)의 안전망
+      if (!earlyGateDone && hasActions && gate(interp) === "executing") {
+        runActions(moment.id, interp, packet.exportScale);
+      }
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
       recorderRef.current.add({
@@ -290,6 +384,114 @@ export default function App() {
         ),
       );
     }
+  }
+
+  // ---------------------------------------------------------------------
+  // 액션 실행 / 확인 / undo
+  // ---------------------------------------------------------------------
+
+  function runActions(
+    momentId: number,
+    interp: Interpretation,
+    exportScale: number,
+  ) {
+    const gen = sessionGenRef.current;
+    // 직렬화: 이전 모먼트의 액션/애니메이션이 끝난 뒤에만 실행
+    actionChainRef.current = actionChainRef.current.then(async () => {
+      if (gen !== sessionGenRef.current) return; // 세션이 재시작됨 — stale 실행 폐기
+      const store = storeRef.current;
+      try {
+        const outcome = await executeActions(
+          store,
+          interp.actions,
+          exportScale,
+        );
+        if (gen !== sessionGenRef.current) return;
+        recorderRef.current.add({
+          type: "actions_executed",
+          t: now(),
+          momentId,
+          actions: interp.actions,
+          results: outcome.summaries,
+          appliedCount: outcome.appliedCount,
+        });
+        if (outcome.appliedCount > 0) {
+          undoStackRef.current.push({ momentId, undoAll: outcome.undoAll });
+          setUndoCount(undoStackRef.current.length);
+        }
+        setMoments((prev) =>
+          prev.map((m) =>
+            m.id === momentId
+              ? {
+                  ...m,
+                  actionState: outcome.appliedCount > 0 ? "executed" : "failed",
+                }
+              : m,
+          ),
+        );
+      } catch (err) {
+        if (gen !== sessionGenRef.current) return;
+        const message = err instanceof Error ? err.message : String(err);
+        recorderRef.current.add({
+          type: "actions_error",
+          t: now(),
+          momentId,
+          message,
+        });
+        setMoments((prev) =>
+          prev.map((m) =>
+            m.id === momentId ? { ...m, actionState: "failed" } : m,
+          ),
+        );
+        setNotice(`액션 실행 실패: ${message}`);
+      }
+    });
+  }
+
+  function onConfirmActions(moment: Moment) {
+    // 재진입 가드: awaiting 상태에서만 실행 (더블클릭/중복 실행 방지)
+    if (!moment.interpretation || moment.actionState !== "awaiting") return;
+    setMoments((prev) =>
+      prev.map((m) =>
+        m.id === moment.id ? { ...m, actionState: "executing" } : m,
+      ),
+    );
+    recorderRef.current.add({
+      type: "actions_confirmed",
+      t: now(),
+      momentId: moment.id,
+    });
+    runActions(moment.id, moment.interpretation, moment.exportScale);
+  }
+
+  function onCancelActions(moment: Moment) {
+    recorderRef.current.add({
+      type: "actions_cancelled",
+      t: now(),
+      momentId: moment.id,
+    });
+    setMoments((prev) =>
+      prev.map((m) =>
+        m.id === moment.id ? { ...m, actionState: "cancelled" } : m,
+      ),
+    );
+  }
+
+  function undoLast() {
+    const entry = undoStackRef.current.pop();
+    if (!entry) return;
+    setUndoCount(undoStackRef.current.length);
+    entry.undoAll(); // 역연산 — 그 사이 그린 잉크는 보존됨
+    recorderRef.current.add({
+      type: "actions_undone",
+      t: now(),
+      momentId: entry.momentId,
+    });
+    setMoments((prev) =>
+      prev.map((m) =>
+        m.id === entry.momentId ? { ...m, actionState: "undone" } : m,
+      ),
+    );
   }
 
   // ---------------------------------------------------------------------
@@ -383,6 +585,9 @@ export default function App() {
           >
             세션 저장
           </button>
+          <button onClick={undoLast} disabled={undoCount === 0}>
+            ↩ 되돌리기
+          </button>
         </div>
 
         <div className="status">
@@ -436,6 +641,8 @@ export default function App() {
           moments={moments}
           onGrade={onGrade}
           onShowDeixis={onShowDeixis}
+          onConfirmActions={onConfirmActions}
+          onCancelActions={onCancelActions}
         />
       </main>
 

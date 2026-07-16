@@ -63,6 +63,37 @@ export class InkStore {
     }
     return best;
   }
+
+  // ---------------- 액션 실행용 헬퍼 ----------------
+
+  /** id로 스트로크 조회 — 진행 중(active) 스트로크도 포함 (board에 노출되므로) */
+  byIds(ids: number[]): Stroke[] {
+    const set = new Set(ids);
+    return this.all().filter((s) => set.has(s.id));
+  }
+
+  removeByIds(ids: number[]): void {
+    const set = new Set(ids);
+    this.strokes = this.strokes.filter((s) => !set.has(s.id));
+    // 진행 중 스트로크가 삭제 대상이면 함께 폐기 (이후 append/end는 자연히 no-op)
+    if (this.active && set.has(this.active.id)) this.active = null;
+  }
+
+  /** 스트로크 복제 (새 id 부여, 논리 px 오프셋 적용) */
+  cloneStrokes(ids: number[], dxLogical: number, dyLogical: number): Stroke[] {
+    const clones = this.byIds(ids).map((s) => ({
+      id: this.nextId++,
+      t0: s.t0,
+      t1: s.t1,
+      points: s.points.map((p) => ({
+        ...p,
+        x: p.x + dxLogical,
+        y: p.y + dyLogical,
+      })),
+    }));
+    this.strokes.push(...clones);
+    return clones;
+  }
 }
 
 /** 경로 단순화: 최대 maxPoints개로 균등 샘플링 */
