@@ -1,9 +1,11 @@
-import type { Grade, Moment } from "../lib/types";
+import type { CanvasAction, Grade, Moment } from "../lib/types";
 
 interface Props {
   moments: Moment[];
   onGrade: (momentId: number, grade: Grade) => void;
   onShowDeixis: (moment: Moment) => void;
+  onConfirmActions: (moment: Moment) => void;
+  onCancelActions: (moment: Moment) => void;
 }
 
 function fmtTime(t: number): string {
@@ -12,10 +14,26 @@ function fmtTime(t: number): string {
   return `${m}:${String(s).padStart(2, "0")}`;
 }
 
+function actionLabel(a: CanvasAction): string {
+  const t = `#${a.targets.join(" #")}`;
+  switch (a.type) {
+    case "move":
+      return `이동 ${t} (${Math.round(a.dx ?? 0)}, ${Math.round(a.dy ?? 0)})`;
+    case "delete":
+      return `삭제 ${t}`;
+    case "duplicate":
+      return `복제 ${t}`;
+    case "resize":
+      return `크기 ${a.scale ?? 1}× ${t}`;
+  }
+}
+
 export default function UnderstandingLog({
   moments,
   onGrade,
   onShowDeixis,
+  onConfirmActions,
+  onCancelActions,
 }: Props) {
   const graded = moments.filter((m) => m.grade);
   const correct = graded.filter((m) => m.grade === "correct").length;
@@ -78,7 +96,11 @@ export default function UnderstandingLog({
               <p className="moment-strokes">✏️ 새 스트로크 {m.strokeCount}개</p>
             )}
 
-            {m.pending && <p className="moment-pending">해석 중…</p>}
+            {m.pending && (
+              <p className="moment-pending">
+                {m.liveIntent ? `⚡ ${m.liveIntent}` : "해석 중…"}
+              </p>
+            )}
             {m.error && <p className="moment-error">⚠ {m.error}</p>}
 
             {m.interpretation && (
@@ -99,6 +121,49 @@ export default function UnderstandingLog({
                           ` (${Math.round(d.x)}, ${Math.round(d.y ?? 0)})`}
                       </button>
                     ))}
+                  </div>
+                )}
+
+                {(m.interpretation.actions ?? []).length > 0 && (
+                  <div className="interp-actions">
+                    {m.interpretation.actions.map((a, i) => (
+                      <span key={i} className="action-chip" title={a.reason}>
+                        ▶ {actionLabel(a)}
+                      </span>
+                    ))}
+                    {m.actionState === "awaiting" && (
+                      <span className="action-confirm">
+                        <button
+                          className="action-run"
+                          onClick={() => onConfirmActions(m)}
+                        >
+                          실행
+                        </button>
+                        <button
+                          className="action-cancel"
+                          onClick={() => onCancelActions(m)}
+                        >
+                          취소
+                        </button>
+                      </span>
+                    )}
+                    {m.actionState === "executing" && (
+                      <span className="action-state">⏳ 실행 중…</span>
+                    )}
+                    {m.actionState === "executed" && (
+                      <span className="action-state done">✓ 실행됨</span>
+                    )}
+                    {m.actionState === "failed" && (
+                      <span className="action-state fail">
+                        ⚠ 실행 안 됨 (대상 없음)
+                      </span>
+                    )}
+                    {m.actionState === "cancelled" && (
+                      <span className="action-state">취소됨</span>
+                    )}
+                    {m.actionState === "undone" && (
+                      <span className="action-state">↩ 되돌림</span>
+                    )}
                   </div>
                 )}
 

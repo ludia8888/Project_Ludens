@@ -337,6 +337,56 @@ button.danger {
   color: #d70015;
 }
 
+.interp-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  margin-bottom: 6px;
+}
+
+.action-chip {
+  font-size: 11px;
+  padding: 3px 8px;
+  border-radius: 6px;
+  background: #eef7ee;
+  border: 1px solid #a5d6a7;
+  color: #1b5e20;
+  font-variant-numeric: tabular-nums;
+}
+
+.action-confirm {
+  display: inline-flex;
+  gap: 4px;
+}
+
+.action-run {
+  background: #0a58ff;
+  border-color: #0a58ff;
+  color: #fff;
+  font-size: 11px;
+  padding: 3px 10px;
+}
+
+.action-cancel {
+  font-size: 11px;
+  padding: 3px 10px;
+}
+
+.action-state {
+  font-size: 11px;
+  color: #8e8e93;
+}
+
+.action-state.done {
+  color: #1b5e20;
+  font-weight: 600;
+}
+
+.action-state.fail {
+  color: #d70015;
+}
+
 .interp-hw,
 .interp-drawing {
   font-size: 12px;

@@ -6,7 +6,9 @@ import type {
 } from "../lib/types";
 import { InkStore, simplifyPath, bbox } from "../ink/store";
 
-const EXPORT_LONG_EDGE = 1280; // 스냅샷 장변 픽셀. Sonnet 5 고해상도 티어(2576px) 안쪽.
+// 스냅샷 장변 픽셀. 클수록 손글씨 판독에 유리하고 작을수록 TTFT가 짧다.
+// 1024: ~777 비주얼 토큰 (1280: ~1196). 도형+간단 손글씨 검증에는 충분.
+const EXPORT_LONG_EDGE = 1024;
 
 export interface MomentPacket {
   imageBase64: string;
@@ -121,6 +123,22 @@ export function buildMomentPacket(
         ...(stroke.t0 < sinceT ? { continued: true } : {}),
         ...(during.length > 0 ? { during } : {}),
         ...(over.length > 0 ? { over } : {}),
+      };
+    }),
+    board: store.all().map((s) => {
+      const [bx0, by0, bx1, by1] = bbox(s.points);
+      return {
+        id: s.id,
+        bbox: [
+          round1(bx0 * scale),
+          round1(by0 * scale),
+          round1(bx1 * scale),
+          round1(by1 * scale),
+        ] as [number, number, number, number],
+        // 형태 식별용 축약 경로 — bbox가 겹치는 객체들을 구분할 근거
+        path: simplifyPath(s.points, 10).map(
+          (p) => [round1(p.x * scale), round1(p.y * scale)] as [number, number],
+        ),
       };
     }),
     previous: previous
