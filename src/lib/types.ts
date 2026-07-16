@@ -78,6 +78,8 @@ export interface AlignmentPayload {
     bbox: [number, number, number, number];
     path: [number, number][]; // 단순화된 경로 (스냅샷 픽셀 좌표)
     continued?: boolean; // 이전 모먼트에서 시작되어 이어진 스트로크
+    during?: string[]; // 이 스트로크를 그리는 동안 발화된 단어들 (제스처/내용 구분 근거)
+    over?: number[]; // bbox가 겹치는 기존 스트로크 id들 (표식이 어떤 객체 위에 그려졌는지)
   }[];
   previous: { intent: string; detail: string }[];
 }

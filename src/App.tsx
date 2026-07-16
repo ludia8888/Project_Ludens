@@ -40,6 +40,7 @@ export default function App() {
   const [sttStatus, setSttStatus] = useState<string>("대기");
   const [interim, setInterim] = useState("");
   const [micLevel, setMicLevel] = useState(0);
+  const [micRate, setMicRate] = useState<number | null>(null);
   const [moments, setMoments] = useState<Moment[]>([]);
   const [markers, setMarkers] = useState<
     { x: number; y: number; label: string }[]
@@ -116,6 +117,7 @@ export default function App() {
         },
       );
       micRef.current = mic;
+      setMicRate(mic.sampleRate);
 
       const stt = await startStt(mic.sampleRate, health?.sttLanguage ?? "ko", {
         onFinalWords: (words, speechFinal) => {
@@ -123,11 +125,24 @@ export default function App() {
           if (words.length > 0) {
             currentWordsRef.current.push(...words);
             recorderRef.current.add({ type: "words", t: now(), words });
+          } else {
+            // 빈 인식 결과도 기록 (오디오는 흐르는데 인식이 안 되는 상황 진단용)
+            recorderRef.current.add({
+              type: "empty_final",
+              t: now(),
+              speechFinal,
+            });
           }
           if (speechFinal) void fireMoment("speech_final");
         },
         onInterim: setInterim,
         onStatus: (status, detail) => {
+          recorderRef.current.add({
+            type: "stt_status",
+            t: now(),
+            status,
+            detail,
+          });
           setSttStatus(
             status === "open"
               ? "듣는 중"
@@ -374,6 +389,12 @@ export default function App() {
           <span
             className={`mic-dot ${running && micLevel > 0.02 ? "hot" : ""}`}
           />
+          {running && micRate && (
+            <span className="mic-meter">
+              입력 {Math.min(100, Math.round(micLevel * 200))}% ·{" "}
+              {Math.round(micRate / 1000)}kHz
+            </span>
+          )}
           <span className="stt-status">{running ? sttStatus : "대기"}</span>
           {health && (
             <span className="model-badge">

@@ -105,6 +105,12 @@ button.danger {
   background: #34c759;
 }
 
+.mic-meter {
+  font-variant-numeric: tabular-nums;
+  font-size: 11px;
+  color: #636366;
+}
+
 .model-badge {
   background: #f2f2f7;
   border: 1px solid #e5e5ea;
